@@ -18,3 +18,14 @@ using namespace std::literals;
 #undef MAX_PATH
 #undef INVALID_HANDLE_VALUE
 #undef FILE_ATTRIBUTE_DIRECTORY
+
+// This CommonLib's spdlog formats through std::format, but CommonLib only ships a
+// fmt::formatter for BSFixedString. Format it as its string contents.
+template <>
+struct std::formatter<RE::BSFixedString, char> : std::formatter<std::string_view, char>
+{
+	auto format(const RE::BSFixedString& a_str, std::format_context& a_ctx) const
+	{
+		return std::formatter<std::string_view, char>::format(std::string_view{ a_str.c_str(), a_str.size() }, a_ctx);
+	}
+};

@@ -193,6 +193,8 @@ std::string g_raceTemplate = "NordRace";
 #include "CDXCamera.h"
 #include "CDXNifScene.h"
 #include "CDXBrush.h"
+#include "NPCHeadTints.h"
+#include "NPCSculpts.h"
 
 
 CDXD3DDevice*		g_Device = nullptr;
@@ -369,6 +371,8 @@ void SKEE64Serialization_Revert(SKSE::SerializationInterface* a_intfc)
 	g_morphInterface.Revert();
 	g_attachmentInterface.Revert();
 	g_stringTable.Revert();
+	if (g_loadNPCSculpts)
+		NPCSculpts::GetSingleton().Register();  // after the string table reset: sculpt hosts are keyed by its items
 }
 
 class StopWatch
@@ -680,6 +684,14 @@ void SKSEMessageHandler(SKSE::MessagingInterface::Message * message)
 			}
 
 			SKEERegisterEventSink<RE::TESUniqueIDChangeEvent>(&g_itemDataInterface);
+			if (g_tintLiveNPCHeads) {
+				NPCHeadTints::GetSingleton().LoadData();
+				SKEERegisterEventSink<RE::TESObjectLoadedEvent>(&NPCHeadTints::GetSingleton());
+			}
+			if (g_loadNPCSculpts) {
+				NPCSculpts::GetSingleton().LoadData();
+				NPCSculpts::GetSingleton().Register();
+			}
 			SKEERegisterEventSink<RE::TESLoadGameEvent>(&g_actorUpdateManager);
 
 			g_tintMaskInterface.LoadMods();
@@ -818,6 +830,8 @@ SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* a_intfc)
 	SKEE64GetConfigValue("FaceGen", "bAllowAllMorphs", &g_allowAllMorphs);
 	SKEE64GetConfigValue("FaceGen", "bAllowAnyRacePart", &g_allowAnyRacePart);
 	SKEE64GetConfigValue("FaceGen", "bAllowAnyGenderPart", &g_allowAnyGenderPart);
+	SKEE64GetConfigValue("FaceGen", "bTintLiveNPCHeads", &g_tintLiveNPCHeads);
+	SKEE64GetConfigValue("FaceGen", "bLoadNPCSculpts", &g_loadNPCSculpts);
 	SKEE64GetConfigValue("FaceGen", "bExportSkinToBone", &g_exportSkinToBone);
 
 	SKEE64GetConfigValue("Sculpting", "fPanSpeed", &g_panSpeed);

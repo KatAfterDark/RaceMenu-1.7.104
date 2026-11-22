@@ -81,6 +81,9 @@ namespace Serialization
 
 	template<> bool WriteData<SKEEFixedString>(const SKSE::SerializationInterface* intfc, const SKEEFixedString* str);
 	template<> bool ReadData<SKEEFixedString>(const SKSE::SerializationInterface* intfc, SKEEFixedString* str);
+	// Formerly provided by skse64's Serialization.cpp: u16 length + characters, same layout as SKEEFixedString.
+	template<> bool WriteData<RE::BSFixedString>(const SKSE::SerializationInterface* intfc, const RE::BSFixedString* str);
+	template<> bool ReadData<RE::BSFixedString>(const SKSE::SerializationInterface* intfc, RE::BSFixedString* str);
 }
 
 typedef std::unordered_map<std::uint32_t, StringTableItem> StringIdMap;

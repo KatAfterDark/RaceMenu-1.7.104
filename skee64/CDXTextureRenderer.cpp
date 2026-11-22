@@ -433,7 +433,7 @@ bool CDXTextureRenderer::SetTexture(CDXD3DDevice * device, REX::W32::ComPtr<REX:
 		m_source->GetResource(pResource.GetAddressOf());
 
 		REX::W32::ComPtr<REX::W32::ID3D11Texture2D> pTexture;
-		static constexpr REX::W32::IID iidTex2D{ 0x724608d1, 0xbc3e, 0x4bac, { 0x97, 0x64, 0x5b, 0x5f, 0x21, 0x0a, 0x5b, 0xb7 } };
+		static constexpr REX::W32::IID iidTex2D{ 0x6f15aaf2, 0xd208, 0x4e89, { 0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c } };  // IID_ID3D11Texture2D
 		HRESULT result = pResource->QueryInterface(iidTex2D, (void**)pTexture.GetAddressOf());
 		if (FAILED(result))
 		{

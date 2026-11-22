@@ -35,6 +35,7 @@
 #include "ShaderUtilities.h"
 #include "Utilities.h"
 #include "Morpher.h"
+#include "NPCSculpts.h"
 
 // CommonLibSSE-NG has no BSFileUtil; replicate the legacy line reader over a
 // RE::BSResourceNiBinaryStream (read bytes until newline or EOF).
@@ -1125,6 +1126,8 @@ void FaceMorphInterface::ApplyMorph(RE::TESNPC * npc, RE::BGSHeadPart * headPart
 	char buffer[REX::W32::MAX_PATH];
 	
 	auto sculptTarget = GetSculptTarget(npc, false);
+	if (!sculptTarget)
+		sculptTarget = NPCSculpts::TemplateSculpt(npc);  // leveled actor: her template's conformed face
 	if (sculptTarget) {
 		if (headPart) {
 
@@ -1201,6 +1204,8 @@ void FaceMorphInterface::ApplyMorphs(RE::TESNPC * npc, RE::BSFaceGenNiNode * fac
 {
 	char buffer[REX::W32::MAX_PATH];
 	auto sculptTarget = GetSculptTarget(npc, false);
+	if (!sculptTarget)
+		sculptTarget = NPCSculpts::TemplateSculpt(npc);  // leveled actor: her template's conformed face
 	if (sculptTarget) {
 		VisitObjects(faceNode, [&](RE::NiAVObject* object)
 		{

@@ -57,7 +57,7 @@ namespace {
 	// transform (the legacy g_exportSkinToBone == false path).
 	RE::NiPointer<RE::NiSkinInstance> BuildRemappedSkinInstance(
 		RE::NiSkinInstance* a_skinInstance, RE::NiNode* a_skinnedNode,
-		std::map<RE::NiAVObject*, RE::NiAVObject*>& a_boneMap, bool a_resetSkinToBone)
+		std::map<RE::NiAVObject*, RE::NiAVObject*>& a_boneMap, bool a_resetSkinToBone, const char* a_name)
 	{
 		if (!a_skinInstance)
 			return nullptr;
@@ -90,19 +90,32 @@ namespace {
 
 		if (numBones > 0)
 		{
-			// The game clone already owns correctly sized bone/transform arrays.
-			// Do not replace (and leak) them, or touch the source arrays.
-			if (numBones > newSkinInstance->numMatrices ||
-				!a_skinInstance->bones || !newSkinInstance->bones ||
-				newSkinInstance->bones == a_skinInstance->bones ||
-				!newSkinInstance->boneWorldTransforms ||
-				newSkinInstance->boneWorldTransforms == a_skinInstance->boneWorldTransforms) {
-				SKSE::log::error("Head export: skin clone has missing/shared bone arrays");
+			// The clone copies numMatrices bone pointers, but face parts (lashes, eyes, brows) can carry skin data
+			// with more bones than that, which used to abort the whole export. Give the clone arrays sized to the
+			// skin data instead (the missing entries stay null); only a source without any bone array is fatal.
+			if (!a_skinInstance->bones) {
+				SKSE::log::error("Head export: '{}' has no bone array (skin data {} bones, numMatrices {})",
+					a_name, numBones, a_skinInstance->numMatrices);
 				return nullptr;
 			}
+			if (numBones > newSkinInstance->numMatrices || !newSkinInstance->bones || newSkinInstance->bones == a_skinInstance->bones) {
+				SKSE::log::info("Head export: '{}' bone array resized {} -> {}", a_name, newSkinInstance->numMatrices, numBones);
+				auto** bones = static_cast<RE::NiAVObject**>(RE::malloc(sizeof(RE::NiAVObject*) * numBones));
+				std::memset(bones, 0, sizeof(RE::NiAVObject*) * numBones);
+				std::memcpy(bones, a_skinInstance->bones, sizeof(RE::NiAVObject*) * (std::min)(numBones, a_skinInstance->numMatrices));
+				if (newSkinInstance->bones && newSkinInstance->bones != a_skinInstance->bones)
+					RE::free(newSkinInstance->bones);
+				newSkinInstance->bones = bones;
+				newSkinInstance->numMatrices = numBones;
+			}
+			if (!newSkinInstance->boneWorldTransforms || newSkinInstance->boneWorldTransforms == a_skinInstance->boneWorldTransforms) {
+				SKSE::log::info("Head export: '{}' world-transform array rebuilt ({} bones)", a_name, numBones);
+				newSkinInstance->boneWorldTransforms = static_cast<const RE::NiTransform**>(RE::malloc(sizeof(RE::NiTransform*) * numBones));
+			}
+			const std::uint32_t sourceBones = (std::min)(numBones, a_skinInstance->numMatrices);
 			for (std::uint32_t i = 0; i < numBones; i++)
 			{
-				RE::NiAVObject* bone = a_skinInstance->bones[i];
+				RE::NiAVObject* bone = i < sourceBones ? a_skinInstance->bones[i] : nullptr;
 				if (bone)
 				{
 					auto it = a_boneMap.find(bone);
@@ -118,7 +131,24 @@ namespace {
 						newSkinInstance->bones[i] = it->second;
 				}
 				else
-					newSkinInstance->bones[i] = nullptr;
+				{
+					// A live bone list shorter than the skin data (lens dummies: 0 live, 1 in the data) leaves
+					// null bones, and Save3 dereferences every one of them (crash 2026-11-22). Face parts are
+					// skinned to the head, so bind the missing ones to the export's NPC Head [Head] node.
+					constexpr const char* kHeadBone = "NPC Head [Head]";
+					RE::NiAVObject* headBone = nullptr;
+					for (auto& [source, exported] : a_boneMap)
+						if (exported->name == kHeadBone) { headBone = exported; break; }
+					if (!headBone) {
+						RE::NiNode* newBone = RE::NiNode::Create();
+						newBone->IncRefCount();
+						newBone->name = kHeadBone;
+						a_boneMap.insert(std::make_pair(newBone, newBone));
+						headBone = newBone;
+					}
+					SKSE::log::info("Head export: '{}' bone {} has no live bone, bound to {}", a_name, i, kHeadBone);
+					newSkinInstance->bones[i] = headBone;
+				}
 				newSkinInstance->boneWorldTransforms[i] = newSkinInstance->bones[i] ?
 					&newSkinInstance->bones[i]->world : nullptr;
 			}
@@ -462,9 +492,32 @@ void SKSETaskExportHead::Run()
 	}
 	skinnedNode->name = "BSFaceGenNiNodeSkinned";
 
-	for (std::uint32_t i = 0; i < faceNode->children.size(); i++)
+	// Head parts whose meshes load as a node group (e.g. eyes + lens dummies + shadows) sit under a NiNode child of
+	// the face node; the legacy loop only took direct geometry children and silently dropped them (exports without
+	// eyes, lashes and brows). Collect geometry from the whole subtree, with each group's transform folded in.
+	std::vector<std::pair<RE::NiAVObject*, RE::NiTransform>> faceObjects;
+	std::function<void(RE::NiAVObject*, const RE::NiTransform&, std::uint32_t)> collect =
+		[&](RE::NiAVObject* a_object, const RE::NiTransform& a_parent, std::uint32_t a_depth) {
+			if (!a_object)
+				return;
+			if (a_object->AsNiGeometry() || a_object->AsGeometry()) {
+				SKSE::log::info("Head export: {} '{}' (depth {})", a_object->GetRTTI() ? a_object->GetRTTI()->GetName() : "?",
+					a_object->name.c_str() ? a_object->name.c_str() : "", a_depth);
+				faceObjects.emplace_back(a_object, a_parent);
+				return;
+			}
+			if (auto* node = a_object->AsNode()) {
+				const RE::NiTransform toChildren = a_parent * node->local;
+				for (auto& child : node->children)
+					collect(child.get(), toChildren, a_depth + 1);
+			}
+		};
+	for (auto& child : faceNode->children)
+		collect(child.get(), RE::NiTransform{}, 0);
+	SKSE::log::info("Head export: {} shape(s) -> {}", faceObjects.size(), m_nifPath.c_str());
+
+	for (auto& [object, parentTransform] : faceObjects)
 	{
-		RE::NiAVObject * object = faceNode->children[i].get();
 		if (!object)
 			continue;
 
@@ -484,7 +537,7 @@ void SKSETaskExportHead::Run()
 			RE::NiPointer<RE::NiProperty> newTrishapeProperty;
 			if (trishapeProperty) { trishapeProperty->CreateDeepCopy(newTpObj); newTrishapeProperty = niptr_cast<RE::NiProperty>(newTpObj); }
 
-			RE::NiPointer<RE::NiSkinInstance> newSkinInstance = BuildRemappedSkinInstance(geometry->spSkinInstance.get(), skinnedNode.get(), boneMap, false);
+			RE::NiPointer<RE::NiSkinInstance> newSkinInstance = BuildRemappedSkinInstance(geometry->spSkinInstance.get(), skinnedNode.get(), boneMap, false, geometry->name.c_str());
 			if (geometry->spSkinInstance && !newSkinInstance)
 				return;  // Do not write an incomplete, unskinned head on clone failure.
 
@@ -492,7 +545,7 @@ void SKSETaskExportHead::Run()
 			if (auto * trishape = geometry ? geometry->AsNiTriShape() : nullptr) {
 				auto * newTrishape = CreateNiTriShape(newGeometryData);
 				if (newGeometryData) newGeometryData->DecRefCount();  // the shape now owns a reference
-				newTrishape->local = geometry->local;
+				newTrishape->local = parentTransform * geometry->local;
 				newTrishape->name = geometry->name;
 				newTrishape->spEffectState = newTrishapeEffect;
 				newTrishape->spPropertyState = newTrishapeProperty;
@@ -502,7 +555,7 @@ void SKSETaskExportHead::Run()
 			else if (netimmerse_isKind<RE::NiTriStrips>(geometry)) {
 				auto * newTristrips = CreateNiTriStrips(newGeometryData);
 				if (newGeometryData) newGeometryData->DecRefCount();
-				newTristrips->local = geometry->local;
+				newTristrips->local = parentTransform * geometry->local;
 				newTristrips->name = geometry->name;
 				newTristrips->spEffectState = newTrishapeEffect;
 				newTristrips->spPropertyState = newTrishapeProperty;
@@ -557,7 +610,7 @@ void SKSETaskExportHead::Run()
 				RE::NiPointer<RE::NiProperty> newTrishapeProperty;
 				if (propProperty) { propProperty->CreateDeepCopy(newTpObj); newTrishapeProperty = niptr_cast<RE::NiProperty>(newTpObj); }
 
-				RE::NiPointer<RE::NiSkinInstance> newSkinInstance = BuildRemappedSkinInstance(trishape->GetGeometryRuntimeData().skinInstance.get(), skinnedNode.get(), boneMap, !g_exportSkinToBone);
+				RE::NiPointer<RE::NiSkinInstance> newSkinInstance = BuildRemappedSkinInstance(trishape->GetGeometryRuntimeData().skinInstance.get(), skinnedNode.get(), boneMap, !g_exportSkinToBone, trishape->name.c_str());
 				if (trishape->GetGeometryRuntimeData().skinInstance && !newSkinInstance)
 					return;
 
@@ -586,7 +639,7 @@ void SKSETaskExportHead::Run()
 				if (newTrishape) {
 					auto & srcGD = trishape->GetGeometryRuntimeData();
 					auto & dstGD = newTrishape->GetGeometryRuntimeData();
-					newTrishape->local = trishape->local;
+					newTrishape->local = parentTransform * trishape->local;
 					newTrishape->name = trishape->name;
 					if (newTrishapeEffect) dstGD.shaderProperty.reset(static_cast<RE::BSShaderProperty*>(newTrishapeEffect.get()));
 					if (newTrishapeProperty) dstGD.alphaProperty.reset(static_cast<RE::NiAlphaProperty*>(newTrishapeProperty.get()));

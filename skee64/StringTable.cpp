@@ -237,3 +237,24 @@ bool Serialization::ReadData<SKEEFixedString>(const SKSE::SerializationInterface
 	delete[] buf;
 	return true;
 }
+
+template<>
+bool Serialization::WriteData<RE::BSFixedString>(const SKSE::SerializationInterface * intfc, const RE::BSFixedString * str)
+{
+	const SKEEFixedString value(str->c_str());
+	return WriteData<SKEEFixedString>(intfc, &value);
+}
+
+template<>
+bool Serialization::ReadData<RE::BSFixedString>(const SKSE::SerializationInterface * intfc, RE::BSFixedString * str)
+{
+	SKEEFixedString value;
+	if (!ReadData<SKEEFixedString>(intfc, &value))
+		return false;
+	*str = value.c_str();
+	return true;
+}
+
+// The generic template is defined only in this file; instantiate the POD types other files use.
+template bool Serialization::WriteData<bool>(const SKSE::SerializationInterface*, const bool*);
+template bool Serialization::ReadData<bool>(const SKSE::SerializationInterface*, bool*);

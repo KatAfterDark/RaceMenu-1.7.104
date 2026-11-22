@@ -56,6 +56,7 @@
 
 #include "FaceMorphInterface.h"
 #include "PartHandler.h"
+#include "NPCHeadTints.h"
 
 #include "SkeletonExtender.h"
 #include "ShaderUtilities.h"
@@ -429,6 +430,8 @@ std::int32_t UpdateHeadState_Enable_Hooked(RE::TESNPC * npc, RE::Actor * actor, 
 {
 	std::int32_t ret = SKEE::UpdateHeadState(npc, actor, unk1);
 	InstallFaceOverlayHook(actor, true, g_immediateFace);
+	if (actor)
+		NPCHeadTints::Queue(actor->formID);
 	return ret;
 }
 
@@ -436,6 +439,8 @@ std::int32_t UpdateHeadState_Disabled_Hooked(RE::TESNPC * npc, RE::Actor * actor
 {
 	std::int32_t ret = SKEE::UpdateHeadState(npc, actor, unk1);
 	InstallFaceOverlayHook(actor, false, g_immediateFace);
+	if (actor)
+		NPCHeadTints::Queue(actor->formID);
 	return ret;
 }
 
@@ -746,8 +751,8 @@ void DoubleMorphCallback_Hook(RE::RaceSexMenu * menu, float newValue, std::uint3
 	RE::BSFaceGenNiNode * faceNode = player->GetFaceNodeSkinned();
 
 	auto& menuData = menu->GetRuntimeData();
-	if (menuData.unk188 < menuData.sliderData[gender].size())
-		raceData = &menuData.sliderData[gender][menuData.unk188];
+	if (menuData.raceIndex < menuData.sliderData[gender].size())
+		raceData = &menuData.sliderData[gender][menuData.raceIndex];
 	if (raceData && sliderId < raceData->sliders.size())
 		slider = &raceData->sliders[sliderId];
 
@@ -1131,6 +1136,37 @@ static uintptr_t ScanPatternTarget(const char * patternName, const uint8_t * bas
 static SKSE::Trampoline g_branchTrampoline;
 static SKSE::Trampoline g_localTrampoline;
 
+// 1.7's NiGeometry::LinkObject added `if (!Check(&skinInstance->x18)) <write defaults into skinInstance>` with no
+// null check, so linking any legacy NiTriShape without a skin instance (RaceMenu's overlay templates) reads 0x18.
+// Treat a null skin instance as "already valid" so the engine skips that block, which is what 1.6 did.
+using NiGeometrySkinCheckFn = bool (*)(float*);
+static NiGeometrySkinCheckFn NiGeometrySkinCheck_Original = nullptr;
+
+static bool NiGeometrySkinCheck_Hooked(float* a_skinField)
+{
+	if (reinterpret_cast<std::uintptr_t>(a_skinField) == 0x18)  // &nullptr->x18
+		return true;
+	return NiGeometrySkinCheck_Original(a_skinField);
+}
+
+static void InstallNiGeometryNullSkinFix()
+{
+	constexpr std::ptrdiff_t kCallOffset = 0x65;
+	const std::uintptr_t site = REL::RelocationID(0, kID_NiGeometry_LinkObject).address() + kCallOffset;
+	const std::uintptr_t check = REL::RelocationID(0, kID_NiGeometrySkinCheck).address();
+
+	const auto* bytes = reinterpret_cast<const std::uint8_t*>(site);
+	const std::uintptr_t callee = site + 5 + *reinterpret_cast<const std::int32_t*>(site + 1);
+	if (bytes[0] != 0xE8 || callee != check) {
+		SKSE::log::info("{} - NiGeometry::LinkObject has no skin check call at +{:#x}; fix not needed on this runtime", __FUNCTION__, kCallOffset);
+		return;
+	}
+
+	NiGeometrySkinCheck_Original = reinterpret_cast<NiGeometrySkinCheckFn>(check);
+	g_branchTrampoline.write_call<5>(site, reinterpret_cast<std::uintptr_t>(NiGeometrySkinCheck_Hooked));
+	SKSE::log::info("{} - installed null skin instance check in NiGeometry::LinkObject", __FUNCTION__);
+}
+
 bool InstallSKEEHooks()
 {
 	if (const auto* trampolineIface = SKSE::GetTrampolineInterface()) {
@@ -1431,7 +1467,7 @@ bool InstallSKEEHooks()
 			{
 				Xbyak::Label retnLabel;
 
-				push(rbx);
+				push(rdi);  // game prologue is `push rdi; sub rsp, 20h` (1.6.1170 and 1.7.104); `push rbx` left the epilogue popping rbx into the caller's rdi
 				sub(rsp, 0x20);
 
 				jmp(ptr[rip + retnLabel]);
@@ -1479,6 +1515,8 @@ bool InstallSKEEHooks()
 
 		g_branchTrampoline.write_branch<6>(TransferItemUID_Address, (uintptr_t)TransferItemUID_Hooked);
 	}
+
+	InstallNiGeometryNullSkinFix();
 
 	// First console command record (legacy g_firstConsoleCommand; Reloc ID 365650)
 	// is now RE::SCRIPT_FUNCTION::GetFirstConsoleCommand().

@@ -14,6 +14,12 @@
 //   hostCount x { u16 length; char host[length]; u32 count; count x { u16 vertex; i16 dx, dy, dz } }
 // host = the head part's CharGen morph path (SculptData::GetHostByPart); delta = d / divisor.
 //
+// Pack (preferred when present): Data\SKSE\Plugins\UBENPCs\Sculpts.pack holds all of those files in one, so data
+// load opens one file instead of thousands (each open is slow through a virtual file system):
+//   char magic[4] = "UBSP"; u32 version = 1; u32 entryCount;
+//   entryCount x { u16 pluginLength; char plugin[pluginLength]; u32 localFormID; u32 size; u8 sculptFile[size] }
+// sculptFile = the .sculpt file above, byte for byte. Without a pack the per-NPC files are read as before.
+//
 // Toggle: skee64.ini [FaceGen] bLoadNPCSculpts (default on).
 class SculptData;
 
@@ -42,7 +48,14 @@ private:
 	using HostDeltas = std::vector<std::pair<std::uint16_t, RE::NiPoint3>>;
 	using NPCSculpt = std::vector<std::pair<std::string, HostDeltas>>;
 
-	static bool LoadFile(const std::filesystem::path& a_path, NPCSculpt& a_out);
+	// Parses one sculpt file's bytes; a_name is only used in log lines.
+	static bool ParseSculpt(const char* a_data, std::size_t a_size, const std::string& a_name, NPCSculpt& a_out);
+
+	// Adds one parsed sculpt for an NPC (and zeroes her face sliders). Returns false if the NPC isn't loaded.
+	bool Add(RE::TESDataHandler* a_dataHandler, const std::string& a_plugin, RE::FormID a_localID, NPCSculpt&& a_sculpt);
+
+	bool LoadPack(RE::TESDataHandler* a_dataHandler);
+	void LoadFolder(RE::TESDataHandler* a_dataHandler);
 
 	std::unordered_map<RE::TESNPC*, NPCSculpt> m_sculpts;
 };

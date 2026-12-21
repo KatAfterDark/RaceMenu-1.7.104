@@ -87,7 +87,7 @@ void RaceMap::Revert()
 void FaceMorphInterface::Revert()
 {
 	m_valueMap.clear();
-	m_sculptStorage.clear();
+	m_sculptStorage.Clear();
 }
 
 void FaceMorphInterface::RevertInternals()
@@ -1676,53 +1676,54 @@ MappedSculptDataPtr SculptData::GetSculptHost(SKEEFixedString host, bool create)
 
 SculptDataPtr SculptStorage::GetSculptTarget(RE::TESNPC * target, bool create)
 {
-	auto it = find(target);
-	if (it != end())
-		return it->second;
+	if (auto stored = FindSculptTarget(target))
+		return stored;
 
 	// Conformed NPC faces live in NPCSculpts' compact store, not here. Whoever asks the storage for one of those NPCs
 	// (RaceMenu's sculpt tools, preset export, the co-save loader) gets her face expanded into a regular entry, so they
 	// read and edit it exactly as before; the next revert drops the copy. Building heads doesn't come through here.
-	if (g_loadNPCSculpts) {
-		if (auto conformed = NPCSculpts::GetSingleton().Expand(target)) {
-			emplace(target, conformed);
-			return conformed;
-		}
-	}
+	// The copy (or the new empty sculpt) is made before taking the exclusive lock, so head builds never wait for it.
+	SculptDataPtr data;
+	if (g_loadNPCSculpts)
+		data = NPCSculpts::GetSingleton().Expand(target);
+	if (!data && create)
+		data = std::make_shared<SculptData>();
+	if (!data)
+		return nullptr;
 
-	if (create) {
-		auto data = std::make_shared<SculptData>();
-		emplace(target, data);
-		return data;
-	}
-
-	return nullptr;
+	std::unique_lock lock(m_lock);
+	// If another thread stored one for her in the meantime, theirs is kept and returned.
+	return m_sculpts.try_emplace(target, std::move(data)).first->second;
 }
 
 void SculptStorage::SetSculptTarget(RE::TESNPC * target, SculptDataPtr sculptData)
 {
-	auto it = find(target);
-	if (it != end())
-		it->second = sculptData;
-	else {
-		emplace(target, sculptData);
-	}
+	std::unique_lock lock(m_lock);
+	m_sculpts.insert_or_assign(target, std::move(sculptData));
 }
 
 SculptDataPtr SculptStorage::FindSculptTarget(RE::TESNPC * target) const
 {
-	auto it = find(target);
-	return it != end() ? it->second : nullptr;
+	std::shared_lock lock(m_lock);
+	auto it = m_sculpts.find(target);
+	return it != m_sculpts.end() ? it->second : nullptr;
 }
 
 void SculptStorage::EraseNPC(RE::TESNPC * npc)
 {
-	auto sculptTarget = find(npc);
-	if (sculptTarget != end()) {
-		erase(sculptTarget);
-	}
 	// Her conformed face counted as stored here before, so erasing removes it too (until the next revert, as before).
+	// Suppressed first: a head built in between still sees her stored sculpt, never the conformed face it replaced.
+	// Neither lock is held while taking the other.
 	NPCSculpts::GetSingleton().Suppress(npc);
+
+	std::unique_lock lock(m_lock);
+	m_sculpts.erase(npc);
+}
+
+void SculptStorage::Clear()
+{
+	std::unique_lock lock(m_lock);
+	m_sculpts.clear();
 }
 
 SKSETaskApplyMorphs::SKSETaskApplyMorphs(RE::Actor * actor)

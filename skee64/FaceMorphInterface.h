@@ -38,7 +38,7 @@
 //#define _DEBUG_MORPH
 #endif
 
-
+#include <shared_mutex>
 
 #define SLIDER_OFFSET 200
 #define SLIDER_CATEGORY_EXTRA 512
@@ -252,7 +252,11 @@ public:
 };
 using SculptDataPtr = std::shared_ptr<SculptData>;
 
-class SculptStorage : public std::unordered_map<RE::TESNPC*, SculptDataPtr>
+// The sculpt of each NPC. Head builds read it (FaceMorphInterface::ApplyMorph/s, also on the engine's background
+// loading threads) while Papyrus, the UI, presets and the save-load callbacks change it, so every access takes m_lock:
+// shared for lookups, exclusive for changes. The map is private so nothing can reach it without the lock.
+// Not covered: the SculptData an entry points to. Editing one NPC's sculpt while her head builds is upstream's race.
+class SculptStorage
 {
 public:
 	void SetSculptTarget(RE::TESNPC* npc, SculptDataPtr sculptData);
@@ -262,6 +266,12 @@ public:
 	// Only what is stored here: never expands a conformed face.
 	SculptDataPtr FindSculptTarget(RE::TESNPC* npc) const;
 	void EraseNPC(RE::TESNPC* npc);
+	// Save-load / new-game reset.
+	void Clear();
+
+private:
+	mutable std::shared_mutex                       m_lock;
+	std::unordered_map<RE::TESNPC*, SculptDataPtr> m_sculpts;
 };
 
 class TRIFile

@@ -256,7 +256,11 @@ class SculptStorage : public std::unordered_map<RE::TESNPC*, SculptDataPtr>
 {
 public:
 	void SetSculptTarget(RE::TESNPC* npc, SculptDataPtr sculptData);
+	// Also returns an NPC's conformed face (NPCSculpts), expanded into this storage on first ask, so callers that read
+	// or edit her sculpt work as when every conformed face was stored here.
 	SculptDataPtr GetSculptTarget(RE::TESNPC* npc, bool create = true);
+	// Only what is stored here: never expands a conformed face.
+	SculptDataPtr FindSculptTarget(RE::TESNPC* npc) const;
 	void EraseNPC(RE::TESNPC* npc);
 };
 
@@ -354,6 +358,10 @@ public:
 	inline SculptDataPtr GetSculptTarget(RE::TESNPC* npc, bool create = true)
 	{
 		return m_sculptStorage.GetSculptTarget(npc, create);
+	}
+	inline SculptDataPtr FindSculptTarget(RE::TESNPC* npc) const
+	{
+		return m_sculptStorage.FindSculptTarget(npc);
 	}
 	inline void SetSculptTarget(RE::TESNPC* npc, const SculptDataPtr& data)
 	{

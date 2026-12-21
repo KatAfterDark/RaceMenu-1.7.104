@@ -371,8 +371,9 @@ void SKEE64Serialization_Revert(SKSE::SerializationInterface* a_intfc)
 	g_morphInterface.Revert();
 	g_attachmentInterface.Revert();
 	g_stringTable.Revert();
-	if (g_loadNPCSculpts)
-		NPCSculpts::GetSingleton().Register();  // after the string table reset: sculpt hosts are keyed by its items
+	// Conformed NPC faces stay loaded across save loads (they aren't part of the sculpt storage reverted above);
+	// only the "erased since the last load" marks are reset.
+	NPCSculpts::GetSingleton().Revert();
 }
 
 class StopWatch
@@ -690,7 +691,6 @@ void SKSEMessageHandler(SKSE::MessagingInterface::Message * message)
 			}
 			if (g_loadNPCSculpts) {
 				NPCSculpts::GetSingleton().LoadData();
-				NPCSculpts::GetSingleton().Register();
 			}
 			SKEERegisterEventSink<RE::TESLoadGameEvent>(&g_actorUpdateManager);
 

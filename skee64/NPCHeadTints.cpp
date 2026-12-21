@@ -255,7 +255,7 @@ void NPCHeadTints::Apply(RE::Actor* a_actor)
 				std::string chain;
 				for (auto* c : candidates)
 					chain += std::format(" {:08X}{}{}", c->formID, c->GetFormEditorID() && *c->GetFormEditorID() ? std::string("(") + c->GetFormEditorID() + ")" : "",
-						g_morphInterface.GetSculptTarget(c, false) ? "[sculpt]" : "");
+						NPCSculpts::Find(c) ? "[sculpt]" : "");
 				SKSE::log::info("{} - {:08X} {} [{}]: UBE-race head keeps baked tint '{}'; no tints.json entry for:{} (actor ref {:08X}, base template {:08X})",
 					__FUNCTION__, npc->formID, npc->GetName(), raceName, tintName, chain, a_actor->formID,
 					npc->baseTemplateForm ? npc->baseTemplateForm->formID : 0);
@@ -267,7 +267,7 @@ void NPCHeadTints::Apply(RE::Actor* a_actor)
 			SKSE::log::info("{} - {:08X} {} [{}]: replacing baked tint '{}' (data from {:08X}{}; head base {} conformed face)", __FUNCTION__,
 				npc->formID, npc->GetName(), raceName, tintName, layersFrom->formID,
 				layersFrom->GetFormEditorID() && *layersFrom->GetFormEditorID() ? std::string(" ") + layersFrom->GetFormEditorID() : "",
-				g_morphInterface.GetSculptTarget(npc, false) || NPCSculpts::TemplateSculpt(npc) ? "has a" : "has NO");
+				NPCSculpts::ForHead(npc) ? "has a" : "has NO");
 	}
 
 	if (!layers) {
@@ -278,7 +278,7 @@ void NPCHeadTints::Apply(RE::Actor* a_actor)
 			std::string chain;
 			for (auto* c : candidates)
 				chain += std::format(" {:08X}{}{}", c->formID, c->GetFormEditorID() && *c->GetFormEditorID() ? std::string("(") + c->GetFormEditorID() + ")" : "",
-					g_morphInterface.GetSculptTarget(c, false) ? "[sculpt]" : "");
+					NPCSculpts::Find(c) ? "[sculpt]" : "");
 			SKSE::log::info("{} - {:08X} {} [{}]: live head left untinted; no tints.json entry for:{}", __FUNCTION__, npc->formID,
 				npc->GetName(), raceName, chain);
 		}
@@ -325,5 +325,5 @@ void NPCHeadTints::Apply(RE::Actor* a_actor)
 	RE::free(newMaterial);
 
 	SKSE::log::info("{} - tinted {:08X} {} ({} layers; base {} conformed face)", __FUNCTION__, npc->formID, npc->GetName(), masks.size(),
-		g_morphInterface.GetSculptTarget(npc, false) || NPCSculpts::TemplateSculpt(npc) ? "has a" : "has NO");
+		NPCSculpts::ForHead(npc) ? "has a" : "has NO");
 }

@@ -1125,23 +1125,20 @@ void FaceMorphInterface::ApplyMorph(RE::TESNPC * npc, RE::BGSHeadPart * headPart
 {
 	char buffer[REX::W32::MAX_PATH];
 	
-	auto sculptTarget = GetSculptTarget(npc, false);
-	if (!sculptTarget)
-		sculptTarget = NPCSculpts::TemplateSculpt(npc);  // leveled actor: her template's conformed face
-	if (sculptTarget) {
+	// Her stored sculpt, else her conformed face (read straight from NPCSculpts' compact store), else for a leveled
+	// actor her template's. Read-only: building a head never adds anything to the sculpt storage.
+	const auto sculptSource = NPCSculpts::ForHead(npc);
+	if (sculptSource) {
 		if (headPart) {
 
 			RE::NiAVObject * object = faceNode->GetObjectByName(RE::BSFixedString(headPart->GetName()));
 			if (object) {
 				RE::BSGeometry * geometry = object ? object->AsGeometry() : nullptr;
 				if (geometry) {
-					auto sculptHost = sculptTarget->GetSculptHost(SculptData::GetHostByPart(headPart), false);
-					if (sculptHost) {
-						RE::BSFaceGenBaseMorphExtraData * extraData = (RE::BSFaceGenBaseMorphExtraData *)geometry->GetExtraData("FOD");
-						if (extraData) {
-							for (auto data : *sculptHost)
-								extraData->vertexData[data.first] += data.second;
-						}
+					RE::BSFaceGenBaseMorphExtraData * extraData = (RE::BSFaceGenBaseMorphExtraData *)geometry->GetExtraData("FOD");
+					if (extraData) {
+						sculptSource.ForEachOffset(SculptData::GetHostByPart(headPart),
+							[&](std::uint16_t vertex, const RE::NiPoint3& offset) { extraData->vertexData[vertex] += offset; });
 					}
 				}
 			}
@@ -1203,23 +1200,19 @@ void FaceMorphInterface::ApplyMorph(RE::TESNPC * npc, RE::BGSHeadPart * headPart
 void FaceMorphInterface::ApplyMorphs(RE::TESNPC * npc, RE::BSFaceGenNiNode * faceNode)
 {
 	char buffer[REX::W32::MAX_PATH];
-	auto sculptTarget = GetSculptTarget(npc, false);
-	if (!sculptTarget)
-		sculptTarget = NPCSculpts::TemplateSculpt(npc);  // leveled actor: her template's conformed face
-	if (sculptTarget) {
+	// As in ApplyMorph: stored sculpt, conformed face or template's, read in place.
+	const auto sculptSource = NPCSculpts::ForHead(npc);
+	if (sculptSource) {
 		VisitObjects(faceNode, [&](RE::NiAVObject* object)
 		{
 			if (RE::BSGeometry * geometry = object ? object->AsGeometry() : nullptr) {
 				std::string headPartName = object->name.c_str();
 				RE::BGSHeadPart * headPart = GetHeadPartByName(headPartName);
 				if (headPart) {
-					auto sculptHost = sculptTarget->GetSculptHost(SculptData::GetHostByPart(headPart), false);
-					if (sculptHost) {
-						RE::BSFaceGenBaseMorphExtraData * extraData = (RE::BSFaceGenBaseMorphExtraData *)geometry->GetExtraData("FOD");
-						if (extraData) {
-							for (auto data : *sculptHost)
-								extraData->vertexData[data.first] += data.second;
-						}
+					RE::BSFaceGenBaseMorphExtraData * extraData = (RE::BSFaceGenBaseMorphExtraData *)geometry->GetExtraData("FOD");
+					if (extraData) {
+						sculptSource.ForEachOffset(SculptData::GetHostByPart(headPart),
+							[&](std::uint16_t vertex, const RE::NiPoint3& offset) { extraData->vertexData[vertex] += offset; });
 					}
 				}
 			}
@@ -1686,7 +1679,18 @@ SculptDataPtr SculptStorage::GetSculptTarget(RE::TESNPC * target, bool create)
 	auto it = find(target);
 	if (it != end())
 		return it->second;
-	else if (create) {
+
+	// Conformed NPC faces live in NPCSculpts' compact store, not here. Whoever asks the storage for one of those NPCs
+	// (RaceMenu's sculpt tools, preset export, the co-save loader) gets her face expanded into a regular entry, so they
+	// read and edit it exactly as before; the next revert drops the copy. Building heads doesn't come through here.
+	if (g_loadNPCSculpts) {
+		if (auto conformed = NPCSculpts::GetSingleton().Expand(target)) {
+			emplace(target, conformed);
+			return conformed;
+		}
+	}
+
+	if (create) {
 		auto data = std::make_shared<SculptData>();
 		emplace(target, data);
 		return data;
@@ -1705,12 +1709,20 @@ void SculptStorage::SetSculptTarget(RE::TESNPC * target, SculptDataPtr sculptDat
 	}
 }
 
+SculptDataPtr SculptStorage::FindSculptTarget(RE::TESNPC * target) const
+{
+	auto it = find(target);
+	return it != end() ? it->second : nullptr;
+}
+
 void SculptStorage::EraseNPC(RE::TESNPC * npc)
 {
 	auto sculptTarget = find(npc);
 	if (sculptTarget != end()) {
 		erase(sculptTarget);
 	}
+	// Her conformed face counted as stored here before, so erasing removes it too (until the next revert, as before).
+	NPCSculpts::GetSingleton().Suppress(npc);
 }
 
 SKSETaskApplyMorphs::SKSETaskApplyMorphs(RE::Actor * actor)

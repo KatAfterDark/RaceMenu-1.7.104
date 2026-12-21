@@ -18,6 +18,8 @@ namespace
 	constexpr std::uint32_t kVersion = 1;
 	constexpr std::uint32_t kPackVersion = 1;
 
+	static_assert(SKEE::PackedSculpt::kVertexThreshold == VERTEX_THRESHOLD);
+
 	// Bounds-checked little-endian reader over a byte buffer.
 	class Reader
 	{
@@ -67,7 +69,7 @@ NPCSculpts& NPCSculpts::GetSingleton()
 	return instance;
 }
 
-bool NPCSculpts::ParseSculpt(const char* a_data, std::size_t a_size, const std::string& a_name, NPCSculpt& a_out)
+bool NPCSculpts::ParseSculpt(const char* a_data, std::size_t a_size, const std::string& a_name, Sculpt& a_out)
 {
 	Reader        in(a_data, a_size);
 	char          magic[4]{};
@@ -78,7 +80,8 @@ bool NPCSculpts::ParseSculpt(const char* a_data, std::size_t a_size, const std::
 		return false;
 	}
 
-	const float scale = 1.0f / static_cast<float>(divisor);
+	a_out.divisor = divisor;
+	a_out.hosts.reserve(hostCount);
 	for (std::uint32_t h = 0; h < hostCount; ++h) {
 		std::uint16_t length = 0;
 		std::uint32_t count = 0;
@@ -93,29 +96,24 @@ bool NPCSculpts::ParseSculpt(const char* a_data, std::size_t a_size, const std::
 			return false;
 		}
 
-		HostDeltas deltas;
-		deltas.reserve(count);
-		for (std::uint32_t i = 0; i < count; ++i) {
-			std::uint16_t vertex = 0;
-			std::int16_t  d[3]{};
-			if (!in.Read(vertex) || !in.Bytes(reinterpret_cast<char*>(d), sizeof(d))) {
-				SKSE::log::error("{} - {}: truncated", __FUNCTION__, a_name);
-				return false;
-			}
-			deltas.emplace_back(vertex, RE::NiPoint3(d[0] * scale, d[1] * scale, d[2] * scale));
+		// Same layout as SKEE::PackedSculpt::Delta (u16 vertex, i16 dx, dy, dz), so one copy per host.
+		std::vector<SKEE::PackedSculpt::Delta> deltas(count);
+		if (count && !in.Bytes(reinterpret_cast<char*>(deltas.data()), count * sizeof(SKEE::PackedSculpt::Delta))) {
+			SKSE::log::error("{} - {}: truncated", __FUNCTION__, a_name);
+			return false;
 		}
-		a_out.emplace_back(std::move(host), std::move(deltas));
+		a_out.hosts.emplace_back(std::move(host), std::move(deltas));
 	}
 	return true;
 }
 
-bool NPCSculpts::Add(RE::TESDataHandler* a_dataHandler, const std::string& a_plugin, RE::FormID a_localID, NPCSculpt&& a_sculpt)
+bool NPCSculpts::Add(RE::TESDataHandler* a_dataHandler, const std::string& a_plugin, RE::FormID a_localID, const Sculpt& a_sculpt)
 {
 	auto* npc = a_dataHandler->LookupForm<RE::TESNPC>(a_localID, a_plugin);
 	if (!npc)
 		return false;
 
-	m_sculpts[npc] = std::move(a_sculpt);
+	m_store.Insert(npc, a_sculpt);
 
 	// The sculpt is her whole face; the engine would otherwise add her slider morphs on top of it.
 	if (npc->faceData)
@@ -139,6 +137,11 @@ bool NPCSculpts::LoadPack(RE::TESDataHandler* a_dataHandler)
 		return false;
 	}
 	auto read = [&in](auto& a_value) { return static_cast<bool>(in.read(reinterpret_cast<char*>(&a_value), sizeof(a_value))); };
+
+	// Every kept offset is one 8-byte record of the file, so its size bounds the store: one allocation instead of a
+	// doubling vector (which would briefly hold up to three times the final size), trimmed after the last entry.
+	if (const auto packSize = std::filesystem::file_size(kPack, ec); !ec)
+		m_store.Reserve(static_cast<std::size_t>(packSize / sizeof(SKEE::PackedSculpt::Delta)));
 
 	char          magic[4]{};
 	std::uint32_t version = 0, entryCount = 0;
@@ -183,29 +186,36 @@ bool NPCSculpts::LoadPack(RE::TESDataHandler* a_dataHandler)
 			break;
 		}
 
-		NPCSculpt sculpt;
+		Sculpt sculpt;
 		if (!ParseSculpt(sculptBytes.data(), sculptBytes.size(), std::format("{}\\{:08X}.sculpt", plugin, localID), sculpt)) {
 			++failed;
 			continue;
 		}
-		if (!Add(a_dataHandler, plugin, localID, std::move(sculpt)))
+		if (!Add(a_dataHandler, plugin, localID, sculpt))
 			++missing;
 	}
 	if (in.peek() != std::ifstream::traits_type::eof())
 		SKSE::log::warn("{} - {}: unexpected data after the last entry", __FUNCTION__, kPack);
 
 	SKSE::log::info("{} - loaded conformed faces for {} NPCs from {} ({} entries, {} for inactive plugins, {} without a matching NPC, {} unreadable)",
-		__FUNCTION__, m_sculpts.size(), kPack, entryCount, inactive, missing, failed);
+		__FUNCTION__, m_store.Size(), kPack, entryCount, inactive, missing, failed);
 	return true;
 }
 
 void NPCSculpts::LoadData()
 {
-	m_sculpts.clear();
+	m_store.Clear();
+	Revert();
 
 	auto* dataHandler = RE::TESDataHandler::GetSingleton();
-	if (!LoadPack(dataHandler))
+	if (!LoadPack(dataHandler)) {
+		m_store.Clear();  // a pack that failed partway may have added some
 		LoadFolder(dataHandler);
+	}
+	m_store.ShrinkToFit();
+
+	SKSE::log::info("{} - {} conformed faces, {} vertex offsets, about {:.1f} MB kept for the session", __FUNCTION__,
+		m_store.Size(), m_store.DeltaCount(), m_store.Bytes() / (1024.0 * 1024.0));
 }
 
 void NPCSculpts::LoadFolder(RE::TESDataHandler* a_dataHandler)
@@ -243,42 +253,82 @@ void NPCSculpts::LoadFolder(RE::TESDataHandler* a_dataHandler)
 			}
 
 			const auto bytes = ReadWholeFile(entry.path());
-			NPCSculpt  sculpt;
+			Sculpt     sculpt;
 			if (!bytes || !ParseSculpt(bytes->data(), bytes->size(), entry.path().string(), sculpt)) {
 				++failed;
 				continue;
 			}
-			Add(dataHandler, plugin, localID, std::move(sculpt));
+			Add(dataHandler, plugin, localID, sculpt);
 		}
 	}
 
 	SKSE::log::info("{} - loaded conformed faces for {} NPCs from the per-NPC files ({} files without a matching NPC, {} unreadable)",
-		__FUNCTION__, m_sculpts.size(), missing, failed);
+		__FUNCTION__, m_store.Size(), missing, failed);
 }
 
-void NPCSculpts::Register()
+void NPCSculpts::Revert()
 {
-	for (const auto& [npc, sculpt] : m_sculpts) {
-		if (g_morphInterface.GetSculptTarget(npc, false))
-			continue;  // something else (a preset) already sculpts her
-
-		auto data = std::make_shared<SculptData>();
-		for (const auto& [host, deltas] : sculpt) {
-			auto hostData = data->GetSculptHost(SKEEFixedString(host), true);
-			for (const auto& delta : deltas)
-				hostData->force_insert(delta);
-		}
-		g_morphInterface.SetSculptTarget(npc, data);
-	}
+	std::lock_guard lock(m_suppressedLock);
+	m_suppressed.clear();
 }
 
-std::shared_ptr<SculptData> NPCSculpts::TemplateSculpt(RE::TESNPC* a_npc)
+void NPCSculpts::Suppress(RE::TESNPC* a_npc)
 {
-	if (!g_loadNPCSculpts || !a_npc || (a_npc->formID >> 24) != 0xFF)
+	if (!a_npc || !m_store.Find(a_npc))
+		return;
+	std::lock_guard lock(m_suppressedLock);
+	m_suppressed.insert(a_npc);
+}
+
+bool NPCSculpts::HasConformed(RE::TESNPC* a_npc) const
+{
+	if (!g_loadNPCSculpts || !a_npc || !m_store.Find(a_npc))
+		return false;
+	std::lock_guard lock(m_suppressedLock);
+	return !m_suppressed.contains(a_npc);
+}
+
+SculptDataPtr NPCSculpts::Expand(RE::TESNPC* a_npc) const
+{
+	if (!HasConformed(a_npc))
 		return nullptr;
 
-	auto sculptOf = [a_npc](RE::TESNPC* a_other) -> SculptDataPtr {
-		return a_other && a_other != a_npc ? g_morphInterface.GetSculptTarget(a_other, false) : nullptr;
+	// Same result the old per-revert registration built for every NPC: a host map per head part, filled with
+	// force_insert (the store already dropped near-zero offsets and kept the last of repeated vertices).
+	auto                data = std::make_shared<SculptData>();
+	MappedSculptDataPtr hostData;
+	m_store.ForEachHost(
+		*m_store.Find(a_npc),
+		[&](std::string_view a_host) { hostData = data->GetSculptHost(SKEEFixedString(std::string(a_host)), true); },
+		[&](std::uint16_t a_vertex, float a_x, float a_y, float a_z) { hostData->force_insert({ a_vertex, RE::NiPoint3(a_x, a_y, a_z) }); });
+	return data;
+}
+
+SculptSource NPCSculpts::Find(RE::TESNPC* a_npc)
+{
+	if (!a_npc)
+		return {};
+	if (auto stored = g_morphInterface.FindSculptTarget(a_npc))
+		return { stored, nullptr };
+	if (GetSingleton().HasConformed(a_npc))
+		return { nullptr, a_npc };
+	return {};
+}
+
+SculptSource NPCSculpts::ForHead(RE::TESNPC* a_npc)
+{
+	if (auto source = Find(a_npc))
+		return source;
+	return TemplateSculpt(a_npc);  // leveled actor: her template's face
+}
+
+SculptSource NPCSculpts::TemplateSculpt(RE::TESNPC* a_npc)
+{
+	if (!g_loadNPCSculpts || !a_npc || (a_npc->formID >> 24) != 0xFF)
+		return {};
+
+	auto sculptOf = [a_npc](RE::TESNPC* a_other) -> SculptSource {
+		return a_other && a_other != a_npc ? Find(a_other) : SculptSource{};
 	};
 	int hops = 0;
 	for (auto* face = a_npc->faceNPC; face && hops < 16; face = face->faceNPC, ++hops) {
@@ -296,5 +346,5 @@ std::shared_ptr<SculptData> NPCSculpts::TemplateSculpt(RE::TESNPC* a_npc)
 			return sculpt;
 		tplt = next->baseTemplateForm;
 	}
-	return nullptr;
+	return {};
 }

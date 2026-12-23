@@ -97,9 +97,13 @@ RE::BSEventNotifyControl ActorUpdateManager::ProcessEvent(const RE::TESLoadGameE
 
 RE::BSEventNotifyControl ActorUpdateManager::ProcessEvent(const RE::TESCellFullyLoadedEvent* a_event, RE::BSTEventSource<RE::TESCellFullyLoadedEvent>* a_source)
 {
+	// A new game reverts like a save load does but never sends TESLoadGameEvent, so the first loaded cell has to end
+	// the revert. Otherwise OnAttach only queues body morphs and overlays until a save is loaded.
 	if (m_isNewGame) {
 		Flush();
+		m_isReverting = false;
 		m_isNewGame = false;
+		SKSE::log::info("{} - new game: first cell loaded, updates apply directly from now on", __FUNCTION__);
 	}
 	return RE::BSEventNotifyControl::kContinue;
 }
@@ -303,9 +307,12 @@ void ActorUpdateManager::Flush()
 		}
 	}
 
-	for (auto cb : m_flushObservers)
+	if (!flushedForms.empty())  // at(0) throws when nothing was queued
 	{
-		cb.second(reinterpret_cast<skee_u32*>(&flushedForms.at(0)), static_cast<skee_u32>(flushedForms.size()));
+		for (auto cb : m_flushObservers)
+		{
+			cb.second(reinterpret_cast<skee_u32*>(&flushedForms.at(0)), static_cast<skee_u32>(flushedForms.size()));
+		}
 	}
 
 	m_bodyUpdates.clear();

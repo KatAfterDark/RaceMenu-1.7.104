@@ -693,6 +693,7 @@ void SKSEMessageHandler(SKSE::MessagingInterface::Message * message)
 				NPCSculpts::GetSingleton().LoadData();
 			}
 			SKEERegisterEventSink<RE::TESLoadGameEvent>(&g_actorUpdateManager);
+			SKEERegisterEventSink<RE::TESCellFullyLoadedEvent>(&g_actorUpdateManager);
 
 			g_tintMaskInterface.LoadMods();
 			g_morphInterface.LoadMods();
